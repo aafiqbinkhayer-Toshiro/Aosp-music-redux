@@ -1,86 +1,86 @@
-name: Build AOSP Music (Auto-Detect)
+name: Build AOSP Music
 
 on:
   workflow_dispatch:
   push:
-    branches: [ main, master ]
+    branches: [main]
 
 jobs:
   build:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Detect repo build system
-        id: detect
-        run: |
-          echo "=== Top-level files ==="
-          ls -la
-
-          HAS_GRADLEW=0
-          HAS_SETTINGS=0
-          HAS_BP=0
-          HAS_MK=0
-
-          [ -f "gradlew" ] && HAS_GRADLEW=1
-          ( [ -f "settings.gradle" ] || [ -f "settings.gradle.kts" ] ) && HAS_SETTINGS=1
-          find . -maxdepth 3 -name "Android.bp" | grep -q . && HAS_BP=1
-          find . -maxdepth 3 -name "Android.mk" | grep -q . && HAS_MK=1
-
-          echo "gradlew=$HAS_GRADLEW settings=$HAS_SETTINGS bp=$HAS_BP mk=$HAS_MK"
-
-          if [ "$HAS_GRADLEW" -eq 1 ] && [ "$HAS_SETTINGS" -eq 1 ]; then
-            echo "mode=gradle" >> "$GITHUB_OUTPUT"
-          elif [ "$HAS_BP" -eq 1 ] || [ "$HAS_MK" -eq 1 ]; then
-            echo "mode=aosp_raw" >> "$GITHUB_OUTPUT"
-          else
-            echo "mode=unknown" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Set up JDK 17 (Gradle)
-        if: steps.detect.outputs.mode == 'gradle'
+      - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Android SDK (Gradle)
-        if: steps.detect.outputs.mode == 'gradle'
-        uses: android-actions/setup-android@v3
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
 
-      - name: Build Debug APK with Gradle
-        if: steps.detect.outputs.mode == 'gradle'
+      - name: Clone AOSP Music source
+        run: git clone --depth 1 https://android.googlesource.com/platform/packages/apps/Music music
+
+      - name: Generate Gradle files
+        working-directory: music
         run: |
-          chmod +x gradlew
-          ./gradlew assembleDebug --stacktrace
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "Music"
+          EOF
 
-      - name: Upload Debug APK
-        if: steps.detect.outputs.mode == 'gradle'
+          cat > build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.7.3'
+          }
+
+          android {
+              namespace 'com.android.music'
+              compileSdk 34
+
+              defaultConfig {
+                  applicationId 'com.example.aospmusic'
+                  minSdk 24
+                  targetSdk 30
+                  versionCode 1
+                  versionName '1.0'
+              }
+
+              sourceSets {
+                  main {
+                      manifest.srcFile 'AndroidManifest.xml'
+                      java.srcDirs = ['src']
+                      res.srcDirs = ['res']
+                  }
+              }
+
+              lint {
+                  abortOnError false
+                  checkReleaseBuilds false
+              }
+          }
+          EOF
+
+          # AOSP code uses R.id in switch-case
+          echo "android.nonFinalResIds=false" > gradle.properties
+
+          # AGP 8 does not allow package="..." in the manifest
+          sed -i 's/package="com.android.music"//' AndroidManifest.xml
+
+      - name: Build debug APK
+        working-directory: music
+        run: gradle assembleDebug --stacktrace
+
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: aosp-music-debug-apk
-          path: "**/build/outputs/apk/debug/*.apk"
-
-      - name: Inspect raw AOSP source (No Gradle)
-        if: steps.detect.outputs.mode != 'gradle'
-        run: |
-          {
-            echo "MODE=${{ steps.detect.outputs.mode }}"
-            echo "--- Android.bp files ---"
-            find . -maxdepth 4 -name "Android.bp" || true
-            echo "--- Android.mk files ---"
-            find . -maxdepth 4 -name "Android.mk" || true
-            echo "--- Manifests ---"
-            find . -maxdepth 4 -name "AndroidManifest.xml" || true
-          } > aosp_repo_report.txt
-          cat aosp_repo_report.txt
-          echo "Hosted runner cannot run full AOSP Soong m/mm build without a full AOSP tree."
-
-      - name: Upload AOSP inspection report
-        if: steps.detect.outputs.mode != 'gradle'
-        uses: actions/upload-artifact@v4
-        with:
-          name: aosp-repo-report
-          path: aosp_repo_report.txt
+          name: aosp-music-apk
+          path: music/build/outputs/apk/debug/*.apk
