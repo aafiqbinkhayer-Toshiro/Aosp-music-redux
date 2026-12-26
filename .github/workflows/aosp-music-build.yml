@@ -74,6 +74,14 @@ jobs:
 
           # AGP 8 does not allow package="..." in the manifest
           sed -i 's/package="com.android.music"//' AndroidManifest.xml
+          
+      - name: Debug resources
+        working-directory: music
+        run: |
+          git log -1 --oneline
+          ls . res res/values* | head -60
+          grep -rnE 'name="(app_name|music_picker_title)"' . | grep -E 'values/' || echo "STRING NOT FOUND"
+          cat build.gradle
 
       - name: Build debug APK
         working-directory: music
